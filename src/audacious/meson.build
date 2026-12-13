@@ -19,6 +19,8 @@ endif
 
 
 if have_windows
+  audacious_sources += ['windows-taskbar.cc']
+  audacious_deps += [cxx.find_library('ole32'), cxx.find_library('uuid'), cxx.find_library('comctl32'), cxx.find_library('user32')]
   # Only compile SMTC when the root C++/WinRT compile/link probe succeeds.
   if have_windows_smtc
     audacious_sources += ['windows-smtc.cc']
