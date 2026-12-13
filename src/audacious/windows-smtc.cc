@@ -46,7 +46,9 @@ bool apartment = false;
 bool button_registered = false;
 bool seek_registered = false;
 event_token seek_token{};
-std::string last_title, last_artist, last_album, last_file;
+std::string last_title, last_artist, last_album, last_file, last_album_artist, last_genre;
+int last_track = 0;
+bool settings_enabled = true;
 bool artwork_dirty = true;
 RandomAccessStreamReference current_thumbnail{nullptr};
 unsigned long long artwork_generation = 0;
@@ -141,7 +143,7 @@ void button_pressed(SystemMediaTransportControls const &,
 void artwork_received(void * data, void *)
 {
     auto result = static_cast<ArtworkResult *>(data);
-    if (!started || result->generation != artwork_generation) return;
+    if (!started || !settings_enabled || result->generation != artwork_generation) return;
     try
     {
         auto updater = controls.DisplayUpdater();
@@ -191,6 +193,21 @@ void update_metadata(void *)
     if (!started)
         return;
 
+    bool enabled = aud_get_bool("windows_smtc_enabled");
+    if (enabled != settings_enabled)
+    {
+        settings_enabled = enabled;
+        { std::lock_guard<std::mutex> lock(callback_mutex); accept_commands.store(enabled); }
+        ++artwork_generation;
+        metadata_valid = false;
+        artwork_dirty = true;
+    }
+    if (!enabled)
+    {
+        try { controls.IsEnabled(false); } catch (...) { log_failure("disable"); }
+        return;
+    }
+
     try
     {
     const bool playing = aud_drct_get_playing();
@@ -231,9 +248,14 @@ void update_metadata(void *)
     std::string t = playing && title ? (const char *)title : "";
     std::string a = playing && artist ? (const char *)artist : "";
     std::string b = playing && album ? (const char *)album : "";
+    auto album_artist = tuple.get_str(Tuple::AlbumArtist);
+    auto genre = tuple.get_str(Tuple::Genre);
+    std::string aa = playing && album_artist ? (const char *)album_artist : "";
+    std::string g = playing && genre ? (const char *)genre : "";
+    int track = playing ? std::max(0, tuple.get_int(Tuple::Track)) : 0;
     auto filename = playing ? aud_drct_get_filename() : String();
     std::string f = filename ? (const char *)filename : "";
-    if (!metadata_valid || f != last_file || artwork_dirty || t != last_title || a != last_artist || b != last_album)
+    if (!metadata_valid || f != last_file || artwork_dirty || t != last_title || a != last_artist || b != last_album || aa != last_album_artist || g != last_genre || track != last_track)
     {
         auto updater = controls.DisplayUpdater();
         updater.Type(MediaPlaybackType::Music);
@@ -241,6 +263,10 @@ void update_metadata(void *)
         music.Title(to_hstring(t));
         music.Artist(to_hstring(a));
         music.AlbumTitle(to_hstring(b));
+        music.AlbumArtist(to_hstring(aa));
+        music.TrackNumber(static_cast<uint32_t>(track));
+        music.Genres().Clear();
+        if (!g.empty()) music.Genres().Append(to_hstring(g));
         if (f != last_file || artwork_dirty || !metadata_valid)
         {
             ++artwork_generation;
@@ -266,6 +292,9 @@ void update_metadata(void *)
         last_title = t;
         last_artist = a;
         last_album = b;
+        last_album_artist = aa;
+        last_genre = g;
+        last_track = track;
         metadata_valid = true;
     }
     }
@@ -336,7 +365,8 @@ void windows_smtc_init()
         hook_associate("windows smtc artwork", artwork_received, nullptr);
         timer_add(TimerRate::Hz1, update_metadata, nullptr);
         started = true;
-        accept_commands.store(true);
+        settings_enabled = aud_get_bool("windows_smtc_enabled");
+        accept_commands.store(settings_enabled);
         update_metadata(nullptr);
     }
     catch (...)
