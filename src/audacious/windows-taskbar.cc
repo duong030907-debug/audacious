@@ -18,7 +18,9 @@ HICON icons[4]{};
 constexpr UINT first_button = 0x7e10;
 constexpr UINT_PTR subclass_id = 0x415544;
 bool active = false;
-bool waiting_logged = false;
+HHOOK message_hook = nullptr;
+bool taskbar_ready = false;
+HRESULT last_progress_error = S_OK;
 bool add_failure_logged = false;
 
 HICON make_icon(int kind)
@@ -46,6 +48,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     if (msg == taskbar_created)
     {
         buttons_added = false;
+        taskbar_ready = true;
         refresh(nullptr);
     }
     else if (msg == WM_COMMAND && HIWORD(wp) == THBN_CLICKED &&
@@ -61,54 +64,43 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     else if (msg == WM_NCDESTROY)
     {
         RemoveWindowSubclass(hwnd, window_proc, subclass_id);
-        if (window == hwnd) { window = nullptr; buttons_added = false; }
+        if (window == hwnd) { window = nullptr; buttons_added = false; taskbar_ready = false; }
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-BOOL CALLBACK find_window(HWND hwnd, LPARAM param)
+// Observe the shell's readiness message on the GUI thread before dispatch.
+LRESULT CALLBACK observe_message(int code, WPARAM wp, LPARAM lp)
 {
-    DWORD pid = 0;
-    DWORD tid = GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != GetCurrentProcessId() || tid != GetCurrentThreadId() ||
-        !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) ||
-        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
-        return TRUE;
-    RECT rect{};
-    if (!GetWindowRect(hwnd, &rect)) return TRUE;
-    auto candidate = reinterpret_cast<HWND *>(param);
-    RECT old{};
-    if (*candidate) GetWindowRect(*candidate, &old);
-    if (!*candidate || (rect.right-rect.left)*(rect.bottom-rect.top) >
-        (old.right-old.left)*(old.bottom-old.top))
-        *candidate = hwnd;
-    return TRUE;
+    if (code >= 0 && active)
+    {
+        auto msg = reinterpret_cast<const CWPSTRUCT *>(lp);
+        if (msg->message == taskbar_created && msg->hwnd &&
+            GetAncestor(msg->hwnd, GA_ROOT) == msg->hwnd &&
+            !GetWindow(msg->hwnd, GW_OWNER))
+        {
+            if (!window)
+            {
+                if (SetWindowSubclass(msg->hwnd, window_proc, subclass_id, 0))
+                {
+                    window = msg->hwnd;
+                    AUDINFO("Windows taskbar: attached to shell-confirmed window %p\n", static_cast<void *>(window));
+                }
+            }
+            if (window == msg->hwnd)
+            {
+                taskbar_ready = true;
+                buttons_added = false;
+                add_failure_logged = false;
+            }
+        }
+    }
+    return CallNextHookEx(message_hook, code, wp, lp);
 }
 
 void refresh(void *)
 {
-    if (!active || !taskbar) return;
-    if (!window)
-    {
-        HWND candidate = nullptr;
-        EnumWindows(find_window, reinterpret_cast<LPARAM>(&candidate));
-        if (!candidate)
-        {
-            if (!waiting_logged) AUDWARN("Windows taskbar: waiting for main window\n");
-            waiting_logged = true;
-            return;
-        }
-        if (!SetWindowSubclass(candidate, window_proc, subclass_id, 0))
-        {
-            AUDWARN("Windows taskbar: window subclass failed (%lu)\n", static_cast<unsigned long>(GetLastError()));
-            return;
-        }
-        AUDWARN("Windows taskbar: attached to window %p\n", static_cast<void *>(candidate));
-        waiting_logged = false;
-        add_failure_logged = false;
-        window = candidate;
-        buttons_added = false;
-    }
+    if (!active || !taskbar || !window || !taskbar_ready) return;
     bool playing = aud_drct_get_playing();
     bool paused = playing && aud_drct_get_paused();
     bool show = aud_get_bool("windows_taskbar_controls");
@@ -135,16 +127,23 @@ void refresh(void *)
         }
     }
     else if (buttons_added)
-        taskbar->ThumbBarUpdateButtons(window, 3, buttons);
+    {
+        HRESULT hr = taskbar->ThumbBarUpdateButtons(window, 3, buttons);
+        if (FAILED(hr) && !add_failure_logged) { AUDWARN("Windows taskbar: update buttons failed (0x%08x)\n", static_cast<unsigned>(hr)); add_failure_logged = true; }
+    }
 
     int length = playing && aud_drct_get_ready() ? aud_drct_get_length() : 0;
+    HRESULT progress_hr;
     if (!aud_get_bool("windows_taskbar_progress") || !playing || length <= 0)
-        taskbar->SetProgressState(window, TBPF_NOPROGRESS);
+        progress_hr = taskbar->SetProgressState(window, TBPF_NOPROGRESS);
     else
     {
-        taskbar->SetProgressState(window, paused ? TBPF_PAUSED : TBPF_NORMAL);
-        taskbar->SetProgressValue(window, std::clamp(aud_drct_get_time(), 0, length), length);
+        progress_hr = taskbar->SetProgressState(window, paused ? TBPF_PAUSED : TBPF_NORMAL);
+        if (SUCCEEDED(progress_hr)) progress_hr = taskbar->SetProgressValue(window, std::clamp(aud_drct_get_time(), 0, length), length);
     }
+    if (FAILED(progress_hr) && progress_hr != last_progress_error)
+        AUDWARN("Windows taskbar: progress failed (0x%08x)\n", static_cast<unsigned>(progress_hr));
+    last_progress_error = progress_hr;
 }
 
 void changed(void *, void *) { refresh(nullptr); }
@@ -169,6 +168,8 @@ void windows_taskbar_init()
     }
     taskbar_created = RegisterWindowMessageW(L"TaskbarButtonCreated");
     for (int i = 0; i < 4; ++i) icons[i] = make_icon(i);
+    message_hook = SetWindowsHookExW(WH_CALLWNDPROC, observe_message, nullptr, GetCurrentThreadId());
+    if (!message_hook) AUDWARN("Windows taskbar: cannot install readiness hook\n");
     active = true;
     AUDWARN("Windows taskbar: initialized (buttons=%d, progress=%d)\n", aud_get_bool("windows_taskbar_controls"), aud_get_bool("windows_taskbar_progress"));
     for (auto hook : hooks) hook_associate(hook, changed, nullptr);
@@ -180,9 +181,10 @@ void windows_taskbar_cleanup()
 {
     if (!active) return;
     active = false;
+    if (message_hook) { UnhookWindowsHookEx(message_hook); message_hook = nullptr; }
     timer_remove(TimerRate::Hz1, refresh, nullptr);
     for (auto hook : hooks) hook_dissociate(hook, changed);
-    if (window && IsWindow(window))
+    if (window && IsWindow(window) && taskbar_ready)
     {
         taskbar->SetProgressState(window, TBPF_NOPROGRESS);
         if (buttons_added)
@@ -200,6 +202,7 @@ void windows_taskbar_cleanup()
     }
     window = nullptr;
     buttons_added = false;
+    taskbar_ready = false;
     taskbar->Release();
     taskbar = nullptr;
     for (auto & icon : icons) { if (icon) DestroyIcon(icon); icon = nullptr; }
