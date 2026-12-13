@@ -127,7 +127,8 @@ int main()
         updater.Type(MediaPlaybackType::Music);
         updater.MusicProperties().Title(L"Windows API diagnostic");
         updater.MusicProperties().Artist(L"Audacious test");
-        std::printf("DisplayUpdater.Update: %s\n", updater.Update() ? "true" : "false");
+        updater.Update();
+        std::puts("DisplayUpdater.Update: OK");
         token = controls.ButtonPressed([hwnd](auto const &, auto const & args) {
             if (args.Button() == SystemMediaTransportControlsButton::Play)
                 PostMessageW(hwnd, media_command, 1, 0);
