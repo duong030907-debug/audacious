@@ -357,6 +357,13 @@ static void * create_titlestring_table();
 
 static const PreferencesWidget playlist_page_widgets[] = {
     WidgetLabel(N_("<b>Behavior</b>")),
+#ifdef _WIN32
+#ifdef HAVE_WINDOWS_SMTC
+    WidgetCheck(N_("Enable Windows media controls (SMTC)"), WidgetBool(0, "windows_smtc_enabled")),
+#endif
+    WidgetCheck(N_("Enable Windows taskbar playback buttons"), WidgetBool(0, "windows_taskbar_controls")),
+    WidgetCheck(N_("Show playback progress on Windows taskbar"), WidgetBool(0, "windows_taskbar_progress")),
+#endif
     WidgetCheck(N_("Resume playback on startup"),
                 WidgetBool(0, "resume_playback_on_startup")),
     WidgetCheck(N_("Pause instead of resuming immediately"),
