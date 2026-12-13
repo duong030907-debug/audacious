@@ -69,6 +69,8 @@ void log_failure(const char * operation)
     catch (...) { AUDWARN("SMTC %s failed\n", operation); }
 }
 bool metadata_valid = false;
+int last_timeline_length = -1;
+
 
 void dispatch_play(void *, void *)
 {
@@ -90,8 +92,12 @@ void dispatch_stop(void *, void *)
 void dispatch_seek(void * data, void *)
 {
     int length = aud_drct_get_length();
-    if (aud_drct_get_ready() && length > 0)
-        aud_drct_seek(std::clamp(*static_cast<int *>(data), 0, length));
+    if (started && settings_enabled && aud_drct_get_playing() && aud_drct_get_ready() && length > 0)
+    {
+        int position = std::clamp(*static_cast<int *>(data), 0, length);
+        AUDDBG("SMTC seek requested: %d ms\n", position);
+        aud_drct_seek(position);
+    }
 }
 
 void seek_requested(SystemMediaTransportControls const &,
@@ -201,6 +207,7 @@ void update_metadata(void *)
         { std::lock_guard<std::mutex> lock(callback_mutex); accept_commands.store(enabled); }
         ++artwork_generation;
         metadata_valid = false;
+        last_timeline_length = -1;
         artwork_dirty = true;
     }
     if (!enabled)
@@ -223,17 +230,22 @@ void update_metadata(void *)
     catch (...) { log_failure("playback status"); }
     try
     {
-    const bool playing = aud_drct_get_playing();
-    int length = playing && aud_drct_get_ready() ? aud_drct_get_length() : 0;
+        const bool ready = aud_drct_get_playing() && aud_drct_get_ready();
+        const int length = ready ? std::max(0, aud_drct_get_length()) : 0;
+        const int position = length > 0 ? std::clamp(aud_drct_get_time(), 0, length) : 0;
 
-    SystemMediaTransportControlsTimelineProperties timeline;
-    auto end = std::chrono::milliseconds(std::max(0, length));
-    timeline.StartTime(std::chrono::milliseconds(0));
-    timeline.MinSeekTime(std::chrono::milliseconds(0));
-    timeline.EndTime(end);
-    timeline.MaxSeekTime(end);
-    timeline.Position(std::chrono::milliseconds(std::clamp(aud_drct_get_time(), 0, std::max(0, length))));
-    controls.UpdateTimelineProperties(timeline);
+        SystemMediaTransportControlsTimelineProperties timeline;
+        timeline.StartTime(std::chrono::milliseconds(0));
+        timeline.MinSeekTime(std::chrono::milliseconds(0));
+        timeline.EndTime(std::chrono::milliseconds(length));
+        timeline.MaxSeekTime(std::chrono::milliseconds(length));
+        timeline.Position(std::chrono::milliseconds(position));
+        controls.UpdateTimelineProperties(timeline);
+        if (last_timeline_length != length)
+        {
+            AUDINFO("SMTC timeline published: position=%d ms, duration=%d ms\\n", position, length);
+            last_timeline_length = length;
+        }
 
     }
     catch (...) { log_failure("timeline"); }
@@ -416,6 +428,7 @@ void windows_smtc_cleanup()
     player = nullptr;
     button_registered = seek_registered = metadata_valid = false;
     artwork_dirty = true;
+    last_timeline_length = -1;
     if (apartment)
     {
         uninit_apartment();
