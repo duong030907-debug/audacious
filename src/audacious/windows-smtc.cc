@@ -2,7 +2,7 @@
  * Windows System Media Transport Controls integration.
  *
  * This module is intentionally isolated from the rest of Audacious and is
- * compiled only for native MSVC Windows builds with the Windows SDK.
+ * compiled when the Windows C++/WinRT capability probe succeeds.
  */
 
 #include "windows-smtc.h"
@@ -11,7 +11,8 @@
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.h>
-#include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Media.Playback.h>
 
 #include <algorithm>
@@ -22,11 +23,14 @@
 #include <libaudcore/hook.h>
 #include <libaudcore/mainloop.h>
 #include <libaudcore/tuple.h>
+#include <libaudcore/probe.h>
+#include <libaudcore/runtime.h>
+#include <libaudcore/audstrings.h>
 
 using namespace winrt;
 using namespace Windows::Media;
 using namespace Windows::Media::Playback;
-using namespace Windows::Media::Control;
+using namespace Windows::Storage::Streams;
 
 namespace
 {
@@ -38,7 +42,17 @@ bool apartment = false;
 bool button_registered = false;
 bool seek_registered = false;
 event_token seek_token{};
-std::string last_title, last_artist, last_album;
+std::string last_title, last_artist, last_album, last_file;
+bool artwork_dirty = true;
+AudArtPtr current_art;
+const char * const playback_hooks[] = {"playback begin", "playback ready", "playback stop", "playback pause", "playback unpause", "playback seek", "title change", "tuple change", "art ready"};
+
+void log_failure(const char * operation)
+{
+    try { throw; }
+    catch (const hresult_error & e) { AUDWARN("SMTC %s: 0x%08x %s\n", operation, static_cast<unsigned>(e.code().value), to_string(e.message()).c_str()); }
+    catch (...) { AUDWARN("SMTC %s failed\n", operation); }
+}
 bool metadata_valid = false;
 
 void dispatch_play(void *, void *)
@@ -122,6 +136,11 @@ void update_metadata(void *)
         ? (paused ? MediaPlaybackStatus::Paused : MediaPlaybackStatus::Playing)
         : MediaPlaybackStatus::Stopped);
 
+    }
+    catch (...) { log_failure("playback status"); }
+    try
+    {
+    const bool playing = aud_drct_get_playing();
     int length = playing && aud_drct_get_ready() ? aud_drct_get_length() : 0;
     SystemMediaTransportControlsTimelineProperties timeline;
     auto end = std::chrono::milliseconds(std::max(0, length));
@@ -132,6 +151,11 @@ void update_metadata(void *)
     timeline.Position(std::chrono::milliseconds(std::clamp(aud_drct_get_time(), 0, std::max(0, length))));
     controls.UpdateTimelineProperties(timeline);
 
+    }
+    catch (...) { log_failure("timeline"); }
+    try
+    {
+    const bool playing = aud_drct_get_playing();
     auto tuple = aud_drct_get_tuple();
     auto title = tuple.valid() ? tuple.get_str(Tuple::Title) : aud_drct_get_title();
     if (!title)
@@ -141,7 +165,9 @@ void update_metadata(void *)
     std::string t = playing && title ? (const char *)title : "";
     std::string a = playing && artist ? (const char *)artist : "";
     std::string b = playing && album ? (const char *)album : "";
-    if (!metadata_valid || t != last_title || a != last_artist || b != last_album)
+    auto filename = playing ? aud_drct_get_filename() : String();
+    std::string f = filename ? (const char *)filename : "";
+    if (!metadata_valid || f != last_file || artwork_dirty || t != last_title || a != last_artist || b != last_album)
     {
         auto updater = controls.DisplayUpdater();
         updater.Type(MediaPlaybackType::Music);
@@ -149,7 +175,26 @@ void update_metadata(void *)
         music.Title(to_hstring(t));
         music.Artist(to_hstring(a));
         music.AlbumTitle(to_hstring(b));
+        if (f != last_file || artwork_dirty || !metadata_valid)
+        {
+            updater.Thumbnail(nullptr);
+            if (!filename) current_art = AudArtPtr();
+            if (filename && aud_drct_get_ready())
+            {
+                auto art = aud_art_request(filename, AUD_ART_FILE);
+                if (art.file())
+                {
+                    auto uri = Windows::Foundation::Uri(to_hstring(art.file()));
+                    updater.Thumbnail(RandomAccessStreamReference::CreateFromUri(uri));
+                    current_art = std::move(art);
+                }
+                else
+                    current_art = AudArtPtr();
+            }
+        }
         updater.Update();
+        last_file = f;
+        artwork_dirty = false;
         last_title = t;
         last_artist = a;
         last_album = b;
@@ -158,8 +203,13 @@ void update_metadata(void *)
     }
     catch (...)
     {
-        // Optional OS integration must not interrupt playback.
+        log_failure("metadata");
     }
+}
+void playback_changed(void *, void *)
+{
+    artwork_dirty = true;
+    update_metadata(nullptr);
 }
 } // namespace
 
@@ -170,16 +220,25 @@ void windows_smtc_init()
 
     try
     {
-        init_apartment(apartment_type::multi_threaded);
-        apartment = true;
+        try
+        {
+            init_apartment(apartment_type::multi_threaded);
+            apartment = true;
+        }
+        catch (const hresult_error & e)
+        {
+            if (e.code().value != static_cast<int32_t>(0x80010106u))
+                throw;
+            // The GUI thread already owns an STA apartment; do not uninitialize it.
+        }
 
         player = MediaPlayer();
         controls = player.SystemMediaTransportControls();
+        player.CommandManager().IsEnabled(false);
         controls.IsEnabled(true);
         controls.IsPlayEnabled(true);
         controls.IsPauseEnabled(true);
         controls.IsStopEnabled(true);
-        player.CommandManager().IsEnabled(false);
         controls.IsPreviousEnabled(true);
         controls.IsNextEnabled(true);
 
@@ -195,13 +254,15 @@ void windows_smtc_init()
         hook_associate("windows smtc previous", dispatch_previous, nullptr);
         hook_associate("windows smtc next", dispatch_next, nullptr);
 
+        for (auto name : playback_hooks)
+            hook_associate(name, playback_changed, nullptr);
         timer_add(TimerRate::Hz1, update_metadata, nullptr);
         started = true;
         update_metadata(nullptr);
     }
     catch (...)
     {
-        std::fprintf(stderr, "Windows SMTC initialization failed\n");
+        log_failure("initialization");
         windows_smtc_cleanup();
     }
 }
@@ -209,6 +270,8 @@ void windows_smtc_init()
 void windows_smtc_cleanup()
 {
     started = false;
+    for (auto name : playback_hooks)
+        hook_dissociate(name, playback_changed);
     timer_remove(TimerRate::Hz1, update_metadata, nullptr);
     hook_dissociate("windows smtc play", dispatch_play);
     hook_dissociate("windows smtc pause", dispatch_pause);
@@ -224,6 +287,7 @@ void windows_smtc_cleanup()
     for (auto name : {"windows smtc play", "windows smtc pause", "windows smtc stop",
                       "windows smtc previous", "windows smtc next", "windows smtc seek"})
         event_queue_cancel(name);
+    current_art = AudArtPtr();
     controls = nullptr;
     player = nullptr;
     button_registered = seek_registered = metadata_valid = false;
