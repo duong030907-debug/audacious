@@ -14,3 +14,6 @@ option('buildstamp', type: 'string', value: 'unknown build',
        description: 'Allows to set a custom build stamp')
 option('valgrind', type: 'boolean', value: false,
        description: 'Whether Valgrind analysis support is enabled')
+
+option('windows_smtc', type: 'feature', value: 'auto',
+       description: 'Windows media controls (requires a compatible C++/WinRT toolchain)')
