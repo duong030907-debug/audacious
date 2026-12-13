@@ -93,6 +93,8 @@ if cc.get_id() in ['gcc', 'clang']
   add_project_arguments(cc.get_supported_arguments(check_cflags), language: 'c')
   add_project_arguments(cxx.get_supported_arguments(check_cxxflags), language: 'cpp')
   add_project_arguments('-include', config_h_full_path, language: ['c', 'cpp'])
+elif cc.get_id() == 'msvc' and cxx.get_id() == 'msvc'
+  add_project_arguments('/FI' + join_paths(meson.current_build_dir(), 'config.h'), language: ['c', 'cpp'])
 else
   error('Please implement -include handling for your chosen compiler.')
 endif
@@ -218,6 +220,15 @@ if get_option('valgrind')
 endif
 
 
+have_windows_smtc = false
+if have_windows and cxx.get_id() == 'msvc'
+  windowsapp_dep = cxx.find_library('windowsapp', required: false)
+  have_windows_smtc = windowsapp_dep.found() and cxx.has_header('winrt/Windows.Media.Playback.h')
+endif
+if have_windows_smtc
+  conf.set10('HAVE_WINDOWS_SMTC', true)
+endif
+
 config_h = configure_file(input: 'config.h.meson',
   output: 'config.h',
   configuration: conf
@@ -267,6 +278,7 @@ summary({
 }, section: 'Directories')
 
 summary({
+  'Windows SMTC support': have_windows_smtc,
   'D-Bus support': get_option('dbus'),
   'Qt 5 support': get_option('qt5'),
   'Qt 6 support': get_option('qt') and not get_option('qt5'),
