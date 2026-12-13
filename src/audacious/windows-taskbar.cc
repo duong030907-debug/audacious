@@ -4,6 +4,12 @@
 #include <algorithm>
 #include <cwchar>
 #include <cstdlib>
+#ifdef USE_QT
+#include <QApplication>
+#include <QWidget>
+#include <QAbstractNativeEventFilter>
+#include <QMainWindow>
+#endif
 #include <libaudcore/drct.h>
 #include <libaudcore/hook.h>
 #include <libaudcore/runtime.h>
@@ -42,6 +48,15 @@ HICON make_icon(int kind)
 }
 
 void refresh(void *);
+#ifdef USE_QT
+bool is_player_window(HWND hwnd)
+{
+    auto widget = QWidget::find(reinterpret_cast<WId>(hwnd));
+    return widget && widget->isWindow() &&
+        (qobject_cast<QMainWindow *>(widget) ||
+         (widget->windowType() == Qt::Window && !widget->parentWidget()));
+}
+#endif
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                              UINT_PTR, DWORD_PTR)
 {
@@ -77,7 +92,11 @@ LRESULT CALLBACK observe_message(int code, WPARAM wp, LPARAM lp)
         auto msg = reinterpret_cast<const CWPSTRUCT *>(lp);
         if (msg->message == taskbar_created && msg->hwnd &&
             GetAncestor(msg->hwnd, GA_ROOT) == msg->hwnd &&
-            !GetWindow(msg->hwnd, GW_OWNER))
+            !GetWindow(msg->hwnd, GW_OWNER)
+#ifdef USE_QT
+            && (!qApp || is_player_window(msg->hwnd))
+#endif
+            )
         {
             if (!window)
             {
@@ -98,9 +117,51 @@ LRESULT CALLBACK observe_message(int code, WPARAM wp, LPARAM lp)
     return CallNextHookEx(message_hook, code, wp, lp);
 }
 
+#ifdef USE_QT
+// Qt delivers native shell messages even when they bypass WH_CALLWNDPROC.
+class NativeFilter : public QAbstractNativeEventFilter
+{
+public:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    bool nativeEventFilter(const QByteArray &, void * message, qintptr *) override
+#else
+    bool nativeEventFilter(const QByteArray &, void * message, long *) override
+#endif
+    {
+        auto msg = static_cast<MSG *>(message);
+        if (active && msg && msg->message == taskbar_created &&
+            is_player_window(msg->hwnd) && (!window || window == msg->hwnd))
+        {
+            if (!window && SetWindowSubclass(msg->hwnd, window_proc, subclass_id, 0))
+            {
+                window = msg->hwnd;
+                AUDINFO("Windows taskbar: Qt player HWND %p\\n", static_cast<void *>(window));
+            }
+            if (window == msg->hwnd && !taskbar_ready)
+            {
+                taskbar_ready = true;
+                buttons_added = false;
+                refresh(nullptr);
+            }
+        }
+        return false;
+    }
+};
+NativeFilter native_filter;
+bool filter_installed = false;
+#endif
+
 void refresh(void *)
 {
-    if (!active || !taskbar || !window || !taskbar_ready) return;
+    if (!active || !taskbar) return;
+#ifdef USE_QT
+    if (qApp && !filter_installed)
+    {
+        qApp->installNativeEventFilter(&native_filter);
+        filter_installed = true;
+    }
+#endif
+    if (!window || !taskbar_ready) return;
     bool playing = aud_drct_get_playing();
     bool paused = playing && aud_drct_get_paused();
     bool show = aud_get_bool("windows_taskbar_controls");
@@ -181,6 +242,10 @@ void windows_taskbar_cleanup()
 {
     if (!active) return;
     active = false;
+#ifdef USE_QT
+    if (qApp && filter_installed) qApp->removeNativeEventFilter(&native_filter);
+    filter_installed = false;
+#endif
     if (message_hook) { UnhookWindowsHookEx(message_hook); message_hook = nullptr; }
     timer_remove(TimerRate::Hz1, refresh, nullptr);
     for (auto hook : hooks) hook_dissociate(hook, changed);
