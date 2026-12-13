@@ -13,6 +13,7 @@
 #mesondefine HAVE_GETTEXT
 #mesondefine HAVE_SIGWAIT
 #mesondefine HAVE_STATX
+#mesondefine HAVE_WINDOWS_SMTC
 
 #mesondefine INSTALL_BINDIR
 #mesondefine INSTALL_DATADIR
