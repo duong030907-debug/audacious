@@ -35,6 +35,11 @@
 static const char * const core_defaults[] = {
     /* clang-format off */
     /* general */
+#ifdef _WIN32
+    "windows_smtc_enabled", "TRUE",
+    "windows_taskbar_controls", "TRUE",
+    "windows_taskbar_progress", "TRUE",
+#endif
     "advance_on_delete", "FALSE",
     "always_resume_paused", "TRUE",
     "clear_playlist", "TRUE",
