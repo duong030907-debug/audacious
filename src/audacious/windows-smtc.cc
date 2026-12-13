@@ -15,6 +15,7 @@
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Security.Cryptography.h>
 #include <atomic>
+#include <mutex>
 #include <cstring>
 #include <winrt/Windows.Media.Playback.h>
 
@@ -50,6 +51,7 @@ bool artwork_dirty = true;
 RandomAccessStreamReference current_thumbnail{nullptr};
 unsigned long long artwork_generation = 0;
 std::atomic<bool> accept_commands{false};
+std::mutex callback_mutex;
 struct ArtworkResult
 {
     unsigned long long generation;
@@ -92,6 +94,7 @@ void dispatch_seek(void * data, void *)
 void seek_requested(SystemMediaTransportControls const &,
                     PlaybackPositionChangeRequestedEventArgs const & args)
 {
+    std::lock_guard<std::mutex> lock(callback_mutex);
     if (!accept_commands.load()) return;
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(args.RequestedPlaybackPosition()).count();
     auto value = new int(static_cast<int>(std::clamp<decltype(ms)>(ms, 0, 2147483647)));
@@ -111,6 +114,7 @@ void dispatch_next(void *, void *)
 void button_pressed(SystemMediaTransportControls const &,
                     SystemMediaTransportControlsButtonPressedEventArgs const & args)
 {
+    std::lock_guard<std::mutex> lock(callback_mutex);
     if (!accept_commands.load()) return;
     switch (args.Button())
     {
@@ -160,6 +164,7 @@ fire_and_forget publish_artwork(Windows::Storage::Streams::IBuffer bytes,
         co_await stream.WriteAsync(bytes);
         stream.Seek(0);
         auto thumbnail = RandomAccessStreamReference::CreateFromStream(stream);
+        std::lock_guard<std::mutex> lock(callback_mutex);
         if (accept_commands.load())
             event_queue("windows smtc artwork", new ArtworkResult{generation, thumbnail},
                         [](void * p) { delete static_cast<ArtworkResult *>(p); });
@@ -329,7 +334,10 @@ void windows_smtc_init()
 
 void windows_smtc_cleanup()
 {
-    accept_commands.store(false);
+    {
+        std::lock_guard<std::mutex> lock(callback_mutex);
+        accept_commands.store(false);
+    }
     ++artwork_generation;
     started = false;
     hook_dissociate("windows smtc artwork", artwork_received);
