@@ -45,7 +45,7 @@ event_token seek_token{};
 std::string last_title, last_artist, last_album, last_file;
 bool artwork_dirty = true;
 AudArtPtr current_art;
-const char * const playback_hooks[] = {"playback begin", "playback ready", "playback stop", "playback pause", "playback unpause", "playback seek", "title change", "tuple change", "art ready"};
+const char * const playback_hooks[] = {"playback begin", "playback ready", "playback stop", "playback pause", "playback unpause", "playback seek", "title change", "tuple change"};
 
 void log_failure(const char * operation)
 {
@@ -132,6 +132,7 @@ void update_metadata(void *)
     const bool playing = aud_drct_get_playing();
     const bool paused = aud_drct_get_paused();
 
+    controls.IsEnabled(playing);
     controls.PlaybackStatus(playing
         ? (paused ? MediaPlaybackStatus::Paused : MediaPlaybackStatus::Playing)
         : MediaPlaybackStatus::Stopped);
@@ -178,7 +179,7 @@ void update_metadata(void *)
         if (f != last_file || artwork_dirty || !metadata_valid)
         {
             updater.Thumbnail(nullptr);
-            if (!filename) current_art = AudArtPtr();
+            current_art = AudArtPtr();
             if (filename && aud_drct_get_ready())
             {
                 auto art = aud_art_request(filename, AUD_ART_FILE);
@@ -207,6 +208,11 @@ void update_metadata(void *)
     }
 }
 void playback_changed(void *, void *)
+{
+    update_metadata(nullptr);
+}
+
+void artwork_changed(void *, void *)
 {
     artwork_dirty = true;
     update_metadata(nullptr);
@@ -256,6 +262,8 @@ void windows_smtc_init()
 
         for (auto name : playback_hooks)
             hook_associate(name, playback_changed, nullptr);
+        hook_associate("art ready", artwork_changed, nullptr);
+        hook_associate("playback ready", artwork_changed, nullptr);
         timer_add(TimerRate::Hz1, update_metadata, nullptr);
         started = true;
         update_metadata(nullptr);
@@ -272,6 +280,8 @@ void windows_smtc_cleanup()
     started = false;
     for (auto name : playback_hooks)
         hook_dissociate(name, playback_changed);
+    hook_dissociate("art ready", artwork_changed);
+    hook_dissociate("playback ready", artwork_changed);
     timer_remove(TimerRate::Hz1, update_metadata, nullptr);
     hook_dissociate("windows smtc play", dispatch_play);
     hook_dissociate("windows smtc pause", dispatch_pause);
@@ -291,6 +301,7 @@ void windows_smtc_cleanup()
     controls = nullptr;
     player = nullptr;
     button_registered = seek_registered = metadata_valid = false;
+    artwork_dirty = true;
     if (apartment)
     {
         uninit_apartment();
