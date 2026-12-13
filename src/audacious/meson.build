@@ -19,8 +19,7 @@ endif
 
 
 if have_windows
-  # C++/WinRT is isolated to native MSVC builds.  MinGW Windows builds retain
-  # their existing toolchain and simply omit this optional integration.
+  # Only compile SMTC when the root C++/WinRT compile/link probe succeeds.
   if have_windows_smtc
     audacious_sources += ['windows-smtc.cc']
     audacious_deps += [windowsapp_dep]
