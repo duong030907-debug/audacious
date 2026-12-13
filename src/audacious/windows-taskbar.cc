@@ -3,6 +3,7 @@
 #include <shobjidl.h>
 #include <algorithm>
 #include <cwchar>
+#include <cstdlib>
 #include <libaudcore/drct.h>
 #include <libaudcore/hook.h>
 #include <libaudcore/runtime.h>
@@ -27,10 +28,10 @@ HICON make_icon(int kind)
         for (int x = 3; x < 13; ++x)
         {
             bool on = false;
-            if (kind == 0) on = x == 3 || (x >= 5 && x <= 12 && abs(y - 7) <= (x - 4) / 2);
+            if (kind == 0) on = x == 3 || (x >= 5 && x <= 12 && std::abs(y - 7) <= (x - 4) / 2);
             if (kind == 1) on = x <= 5 || x >= 10;
-            if (kind == 2) on = x <= 12 && abs(y - 7) <= (13 - x) / 2;
-            if (kind == 3) on = x == 12 || (x <= 10 && abs(y - 7) <= (11 - x) / 2);
+            if (kind == 2) on = x <= 12 && std::abs(y - 7) <= (13 - x) / 2;
+            if (kind == 3) on = x == 12 || (x <= 10 && std::abs(y - 7) <= (11 - x) / 2);
             if (on) xor_mask[y * 2 + x / 8] |= BYTE(0x80 >> (x % 8));
         }
     return CreateIcon(GetModuleHandleW(nullptr), 16, 16, 1, 1, and_mask, xor_mask);
