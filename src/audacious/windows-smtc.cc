@@ -316,6 +316,10 @@ void artwork_changed(void * data, void *)
     artwork_dirty = true;
     update_metadata(nullptr);
 }
+void playback_artwork_ready(void *, void *)
+{
+    artwork_changed(nullptr, nullptr);
+}
 } // namespace
 
 void windows_smtc_init()
@@ -362,9 +366,10 @@ void windows_smtc_init()
         for (auto name : playback_hooks)
             hook_associate(name, playback_changed, nullptr);
         hook_associate("art ready", artwork_changed, nullptr);
-        hook_associate("playback ready", artwork_changed, nullptr);
+        hook_associate("playback ready", playback_artwork_ready, nullptr);
         hook_associate("windows smtc artwork", artwork_received, nullptr);
         timer_add(TimerRate::Hz1, update_metadata, nullptr);
+        AUDINFO("SMTC initialized (enabled=%d)\n", aud_get_bool("windows_smtc_enabled"));
         started = true;
         settings_enabled = aud_get_bool("windows_smtc_enabled");
         accept_commands.store(settings_enabled);
@@ -390,7 +395,7 @@ void windows_smtc_cleanup()
     for (auto name : playback_hooks)
         hook_dissociate(name, playback_changed);
     hook_dissociate("art ready", artwork_changed);
-    hook_dissociate("playback ready", artwork_changed);
+    hook_dissociate("playback ready", playback_artwork_ready);
     timer_remove(TimerRate::Hz1, update_metadata, nullptr);
     hook_dissociate("windows smtc play", dispatch_play);
     hook_dissociate("windows smtc pause", dispatch_pause);
