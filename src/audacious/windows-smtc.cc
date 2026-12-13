@@ -154,20 +154,34 @@ void artwork_received(void * data, void *)
 }
 
 // The memory stream owns a copy of the image, independent of Audacious's cache.
-// Await the write rather than blocking the GUI COM apartment.
-fire_and_forget publish_artwork(Windows::Storage::Streams::IBuffer bytes,
-                                unsigned long long generation)
+// Use a C++17 completion handler rather than blocking the GUI COM apartment.
+void publish_artwork(Windows::Storage::Streams::IBuffer bytes,
+                     unsigned long long generation)
 {
     try
     {
         InMemoryRandomAccessStream stream;
-        co_await stream.WriteAsync(bytes);
-        stream.Seek(0);
-        auto thumbnail = RandomAccessStreamReference::CreateFromStream(stream);
-        std::lock_guard<std::mutex> lock(callback_mutex);
-        if (accept_commands.load())
-            event_queue("windows smtc artwork", new ArtworkResult{generation, thumbnail},
-                        [](void * p) { delete static_cast<ArtworkResult *>(p); });
+        auto operation = stream.WriteAsync(bytes);
+        operation.Completed([stream, generation](auto const & result,
+                                                  Windows::Foundation::AsyncStatus status)
+        {
+            try
+            {
+                if (status != Windows::Foundation::AsyncStatus::Completed)
+                {
+                    result.GetResults(); // report the underlying error
+                    return;
+                }
+                result.GetResults();
+                stream.Seek(0);
+                auto thumbnail = RandomAccessStreamReference::CreateFromStream(stream);
+                std::lock_guard<std::mutex> lock(callback_mutex);
+                if (accept_commands.load())
+                    event_queue("windows smtc artwork", new ArtworkResult{generation, thumbnail},
+                                [](void * p) { delete static_cast<ArtworkResult *>(p); });
+            }
+            catch (...) { log_failure("artwork stream completion"); }
+        });
     }
     catch (...) { log_failure("artwork stream"); }
 }
