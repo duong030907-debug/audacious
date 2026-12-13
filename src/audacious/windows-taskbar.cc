@@ -18,6 +18,8 @@ HICON icons[4]{};
 constexpr UINT first_button = 0x7e10;
 constexpr UINT_PTR subclass_id = 0x415544;
 bool active = false;
+bool waiting_logged = false;
+bool add_failure_logged = false;
 
 HICON make_icon(int kind)
 {
@@ -90,7 +92,20 @@ void refresh(void *)
     {
         HWND candidate = nullptr;
         EnumWindows(find_window, reinterpret_cast<LPARAM>(&candidate));
-        if (!candidate || !SetWindowSubclass(candidate, window_proc, subclass_id, 0)) return;
+        if (!candidate)
+        {
+            if (!waiting_logged) AUDWARN("Windows taskbar: waiting for main window\n");
+            waiting_logged = true;
+            return;
+        }
+        if (!SetWindowSubclass(candidate, window_proc, subclass_id, 0))
+        {
+            AUDWARN("Windows taskbar: window subclass failed (%lu)\n", static_cast<unsigned long>(GetLastError()));
+            return;
+        }
+        AUDWARN("Windows taskbar: attached to window %p\n", static_cast<void *>(candidate));
+        waiting_logged = false;
+        add_failure_logged = false;
         window = candidate;
         buttons_added = false;
     }
@@ -109,7 +124,16 @@ void refresh(void *)
         std::wcsncpy(buttons[i].szTip, tips[i], 259);
     }
     if (!buttons_added && show)
-        buttons_added = SUCCEEDED(taskbar->ThumbBarAddButtons(window, 3, buttons));
+    {
+        HRESULT hr = taskbar->ThumbBarAddButtons(window, 3, buttons);
+        buttons_added = SUCCEEDED(hr);
+        if (buttons_added) AUDWARN("Windows taskbar: thumbnail buttons added\n");
+        else if (!add_failure_logged)
+        {
+            AUDWARN("Windows taskbar: ThumbBarAddButtons failed (0x%08x)\n", static_cast<unsigned>(hr));
+            add_failure_logged = true;
+        }
+    }
     else if (buttons_added)
         taskbar->ThumbBarUpdateButtons(window, 3, buttons);
 
@@ -146,6 +170,7 @@ void windows_taskbar_init()
     taskbar_created = RegisterWindowMessageW(L"TaskbarButtonCreated");
     for (int i = 0; i < 4; ++i) icons[i] = make_icon(i);
     active = true;
+    AUDWARN("Windows taskbar: initialized (buttons=%d, progress=%d)\n", aud_get_bool("windows_taskbar_controls"), aud_get_bool("windows_taskbar_progress"));
     for (auto hook : hooks) hook_associate(hook, changed, nullptr);
     timer_add(TimerRate::Hz1, refresh, nullptr);
     refresh(nullptr);
