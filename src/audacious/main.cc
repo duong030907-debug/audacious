@@ -48,6 +48,8 @@
 #endif
 #ifdef _WIN32
 #include "util.h"
+void windows_taskbar_init();
+void windows_taskbar_cleanup();
 #endif
 
 static struct
@@ -424,7 +426,13 @@ int main(int argc, char ** argv)
 #ifdef HAVE_WINDOWS_SMTC
         windows_smtc_init();
 #endif
+#ifdef _WIN32
+        windows_taskbar_init();
+#endif
         aud_run();
+#ifdef _WIN32
+        windows_taskbar_cleanup();
+#endif
 #ifdef HAVE_WINDOWS_SMTC
         windows_smtc_cleanup();
 #endif
