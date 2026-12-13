@@ -221,9 +221,27 @@ endif
 
 
 have_windows_smtc = false
-if have_windows and cxx.get_id() == 'msvc'
+smtc_option = get_option('windows_smtc')
+if have_windows and not smtc_option.disabled()
   windowsapp_dep = cxx.find_library('windowsapp', required: false)
-  have_windows_smtc = windowsapp_dep.found() and cxx.has_header('winrt/Windows.Media.Playback.h')
+  if windowsapp_dep.found()
+    have_windows_smtc = cxx.links('''
+      #include <winrt/Windows.Foundation.h>
+      #include <winrt/Windows.Media.h>
+      #include <winrt/Windows.Media.Playback.h>
+      int main() {
+        winrt::init_apartment();
+        winrt::Windows::Media::Playback::MediaPlayer player;
+        auto controls = player.SystemMediaTransportControls();
+        controls.IsEnabled(true);
+        player.Close();
+        winrt::uninit_apartment();
+      }
+    ''', dependencies: windowsapp_dep, name: 'C++/WinRT SMTC compile and link')
+  endif
+endif
+if smtc_option.enabled() and not have_windows_smtc
+  error('Windows SMTC requested but C++/WinRT headers or libraries are incompatible with this toolchain.')
 endif
 if have_windows_smtc
   conf.set10('HAVE_WINDOWS_SMTC', true)
