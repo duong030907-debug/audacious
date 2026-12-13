@@ -12,8 +12,8 @@ mkdir -p "$stage"
 export PATH="$stage/bin:$PATH"
 export PKG_CONFIG_PATH="$stage/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 stamp=$(git -C "$root" rev-parse --short HEAD)
-common=(--buildtype=release --prefix="$(cygpath -m "$stage")" --libdir=lib --bindir=bin -Dqt=true -Dqt5=false -Dgtk=false -Ddbus=false)
-meson setup "$out/core" "$root" "${common[@]}" -Dwindows_smtc=enabled -Dbuildstamp="$stamp"
+common=(--buildtype=release --prefix="$(cygpath -m "$stage")" --libdir=lib --bindir=bin -Dqt=true -Dqt5=false -Dgtk=false)
+meson setup "$out/core" "$root" "${common[@]}" -Ddbus=false -Dwindows_smtc=enabled -Dbuildstamp="$stamp"
 meson compile -C "$out/core"
 meson install -C "$out/core"
 meson setup "$out/plugins" "$plugins" "${common[@]}"
