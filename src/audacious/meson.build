@@ -21,10 +21,9 @@ endif
 if have_windows
   # C++/WinRT is isolated to native MSVC builds.  MinGW Windows builds retain
   # their existing toolchain and simply omit this optional integration.
-  if cxx.get_id() == 'msvc'
-    conf.set10('HAVE_WINDOWS_SMTC', true)
+  if have_windows_smtc
     audacious_sources += ['windows-smtc.cc']
-    audacious_deps += [cxx.find_library('windowsapp', required: true)]
+    audacious_deps += [windowsapp_dep]
   endif
 
   windows = import('windows')
