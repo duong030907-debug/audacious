@@ -13,6 +13,9 @@
 #include <winrt/Windows.Media.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.Security.Cryptography.h>
+#include <atomic>
+#include <cstring>
 #include <winrt/Windows.Media.Playback.h>
 
 #include <algorithm>
@@ -44,7 +47,14 @@ bool seek_registered = false;
 event_token seek_token{};
 std::string last_title, last_artist, last_album, last_file;
 bool artwork_dirty = true;
-AudArtPtr current_art;
+RandomAccessStreamReference current_thumbnail{nullptr};
+unsigned long long artwork_generation = 0;
+std::atomic<bool> accept_commands{false};
+struct ArtworkResult
+{
+    unsigned long long generation;
+    RandomAccessStreamReference thumbnail{nullptr};
+};
 const char * const playback_hooks[] = {"playback begin", "playback ready", "playback stop", "playback pause", "playback unpause", "playback seek", "title change", "tuple change"};
 
 void log_failure(const char * operation)
@@ -82,6 +92,7 @@ void dispatch_seek(void * data, void *)
 void seek_requested(SystemMediaTransportControls const &,
                     PlaybackPositionChangeRequestedEventArgs const & args)
 {
+    if (!accept_commands.load()) return;
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(args.RequestedPlaybackPosition()).count();
     auto value = new int(static_cast<int>(std::clamp<decltype(ms)>(ms, 0, 2147483647)));
     event_queue("windows smtc seek", value, [](void * p) { delete static_cast<int *>(p); });
@@ -100,6 +111,7 @@ void dispatch_next(void *, void *)
 void button_pressed(SystemMediaTransportControls const &,
                     SystemMediaTransportControlsButtonPressedEventArgs const & args)
 {
+    if (!accept_commands.load()) return;
     switch (args.Button())
     {
     case SystemMediaTransportControlsButton::Play:
@@ -120,6 +132,39 @@ void button_pressed(SystemMediaTransportControls const &,
     default:
         break;
     }
+}
+
+void artwork_received(void * data, void *)
+{
+    auto result = static_cast<ArtworkResult *>(data);
+    if (!started || result->generation != artwork_generation) return;
+    try
+    {
+        auto updater = controls.DisplayUpdater();
+        updater.Thumbnail(result->thumbnail);
+        updater.Update();
+        current_thumbnail = result->thumbnail;
+        AUDDBG("SMTC artwork published\n");
+    }
+    catch (...) { log_failure("artwork publication"); }
+}
+
+// The memory stream owns a copy of the image, independent of Audacious's cache.
+// Await the write rather than blocking the GUI COM apartment.
+fire_and_forget publish_artwork(Windows::Storage::Streams::IBuffer bytes,
+                                unsigned long long generation)
+{
+    try
+    {
+        InMemoryRandomAccessStream stream;
+        co_await stream.WriteAsync(bytes);
+        stream.Seek(0);
+        auto thumbnail = RandomAccessStreamReference::CreateFromStream(stream);
+        if (accept_commands.load())
+            event_queue("windows smtc artwork", new ArtworkResult{generation, thumbnail},
+                        [](void * p) { delete static_cast<ArtworkResult *>(p); });
+    }
+    catch (...) { log_failure("artwork stream"); }
 }
 
 void update_metadata(void *)
@@ -143,6 +188,7 @@ void update_metadata(void *)
     {
     const bool playing = aud_drct_get_playing();
     int length = playing && aud_drct_get_ready() ? aud_drct_get_length() : 0;
+
     SystemMediaTransportControlsTimelineProperties timeline;
     auto end = std::chrono::milliseconds(std::max(0, length));
     timeline.StartTime(std::chrono::milliseconds(0));
@@ -178,19 +224,21 @@ void update_metadata(void *)
         music.AlbumTitle(to_hstring(b));
         if (f != last_file || artwork_dirty || !metadata_valid)
         {
+            ++artwork_generation;
             updater.Thumbnail(nullptr);
-            current_art = AudArtPtr();
+            current_thumbnail = nullptr;
             if (filename && aud_drct_get_ready())
             {
-                auto art = aud_art_request(filename, AUD_ART_FILE);
-                if (art.file())
+                auto art = aud_art_request(filename, AUD_ART_DATA);
+                auto data = art.data();
+                if (data && data->len())
                 {
-                    auto uri = Windows::Foundation::Uri(to_hstring(art.file()));
-                    updater.Thumbnail(RandomAccessStreamReference::CreateFromUri(uri));
-                    current_art = std::move(art);
+                    auto first = reinterpret_cast<const uint8_t *>(data->begin());
+                    auto bytes = Windows::Security::Cryptography::CryptographicBuffer::CreateFromByteArray(
+                        array_view<const uint8_t>(first, first + data->len()));
+                    publish_artwork(bytes, artwork_generation);
                 }
-                else
-                    current_art = AudArtPtr();
+                else AUDDBG("SMTC: no album art available for current track\n");
             }
         }
         updater.Update();
@@ -212,8 +260,10 @@ void playback_changed(void *, void *)
     update_metadata(nullptr);
 }
 
-void artwork_changed(void *, void *)
+void artwork_changed(void * data, void *)
 {
+    auto filename = aud_drct_get_filename();
+    if (data && (!filename || std::strcmp(static_cast<const char *>(data), static_cast<const char *>(filename)))) return;
     artwork_dirty = true;
     update_metadata(nullptr);
 }
@@ -264,8 +314,10 @@ void windows_smtc_init()
             hook_associate(name, playback_changed, nullptr);
         hook_associate("art ready", artwork_changed, nullptr);
         hook_associate("playback ready", artwork_changed, nullptr);
+        hook_associate("windows smtc artwork", artwork_received, nullptr);
         timer_add(TimerRate::Hz1, update_metadata, nullptr);
         started = true;
+        accept_commands.store(true);
         update_metadata(nullptr);
     }
     catch (...)
@@ -277,7 +329,11 @@ void windows_smtc_init()
 
 void windows_smtc_cleanup()
 {
+    accept_commands.store(false);
+    ++artwork_generation;
     started = false;
+    hook_dissociate("windows smtc artwork", artwork_received);
+    event_queue_cancel("windows smtc artwork");
     for (auto name : playback_hooks)
         hook_dissociate(name, playback_changed);
     hook_dissociate("art ready", artwork_changed);
@@ -297,7 +353,7 @@ void windows_smtc_cleanup()
     for (auto name : {"windows smtc play", "windows smtc pause", "windows smtc stop",
                       "windows smtc previous", "windows smtc next", "windows smtc seek"})
         event_queue_cancel(name);
-    current_art = AudArtPtr();
+    current_thumbnail = nullptr;
     controls = nullptr;
     player = nullptr;
     button_registered = seek_registered = metadata_valid = false;
