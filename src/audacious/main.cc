@@ -43,6 +43,9 @@
 #endif
 
 #include "main.h"
+#ifdef HAVE_WINDOWS_SMTC
+#include "windows-smtc.h"
+#endif
 #ifdef _WIN32
 #include "util.h"
 #endif
@@ -418,7 +421,13 @@ int main(int argc, char ** argv)
                        nullptr);
         hook_associate("quit", (HookFunction)aud_quit, nullptr);
 
+#ifdef HAVE_WINDOWS_SMTC
+        windows_smtc_init();
+#endif
         aud_run();
+#ifdef HAVE_WINDOWS_SMTC
+        windows_smtc_cleanup();
+#endif
 
         hook_dissociate("playback stop", (HookFunction)maybe_quit);
         hook_dissociate("playlist add complete", (HookFunction)maybe_quit);
